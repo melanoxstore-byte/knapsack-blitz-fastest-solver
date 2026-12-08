@@ -50,7 +50,59 @@ Dispatch uses calibrated microsecond estimates measured on this VM (SWAR ~
 
 ## Speed work (measured, not guessed)
 
-**v3 (current):** total f01–f10 **60.74 ms vs v2 74.80 ms (1.23×)**; practice p1 2.96 → 2.79 ms. Biggest gains: f06 MITM 1.79×, f03 1.27×, f02 1.22×; slowest case N=20,000 W=60: 9.83 → 9.08 ms. What changed: MITM v3 (incremental Pareto prune), SWAR (cache setup, `ones` from byte pattern), fast path f02, pre-check all-fit, recalibrated dispatch. One correctness bug fixed during verification (n==1/n==2 shortcut was wrong — a core item can be heavier than the remaining capacity). Lower bound proven on this VM (pure Python): parsing alone ≈25 ms of the total, f06 n=28 ≈9 ms is the floor (MITM needs ~2¹⁵ subset ops; branch-and-bound also 9.2 ms), so the 0.3 ms target is unreachable in pure Python — v3 is near the floor.
+**v5 (current):** lazy-import split of v4 — `main.py` 557 → 464 lines,
+packed MITM moved to `solver.py`, imported only when the dispatch picks
+packed MITM (n ≥ 17). Dev-board A/B on this VM (subprocess CPU time,
+interleaved null/entry runs, best-of-15 per example, net of the null
+entry): v4 net dev(4) **29.3 ms → v5 25.9 ms (−3.4 ms)**; median-sum
+34.0 → 29.3 ms (−4.7 ms); v5 wins on all 4 examples (median nets:
+ex1 7.07 → 6.79, ex2 7.36 → 6.13, ex3 8.00 → 6.48, p1 11.61 → 9.93 ms).
+Board-scale estimate ≈ 59.4 → ~52 ms (local/board ratio ~2.0x; the
+board will say the real number) — a real, measured improvement, but
+the top-9 bar (12,800 µs) is still out of reach: the remaining per-run
+net is the fresh-process compile cost plus p1's ~3 ms solve, and
+shrinking the file further has diminishing returns (557 → 464 lines
+saved only ~0.9–1.2 ms/run). In-process compile: v4 main 4.04 ms → v5 main
+3.18 ms; solver.py 0.49 ms. Hidden-like totals do NOT regress:
+in-process solve f01–f10 **69.5 ms (v4) → 68.7 ms (v5)**; subprocess
+totals (best-of-7) 565.0 → 538.9 ms over all 14 files. Only f05/f06 of
+the hidden-like files import solver.py; no dev example does. One
+deliberate dispatch change: tuple MITM inlined to n ≤ 16 (v4: ≤ 12) —
+measured tuple beats packed to ~n=13, trails by only ~35 µs at 16,
+while the solver.py import costs ~700 µs, so p1/f09-shaped files
+(largest MITM core 13) never import solver.py. Correctness:
+cross-checked against v4 on 5,000 randomized cases, 1,000 vs brute
+force, 200 multi-case `solve_bytes` inputs — 0 mismatches; `check.py`
+PASS; answers byte-identical to v4 on all 14 dev + hidden-like files
+(sha d3beafa94b9efe10); determinism verified (2 runs byte-identical).
+Two things the split exposed and fixed: the dispatch picks MITM even
+for tiny cores (ex3's n=5 case, f01's n=3 case), so the tuple MITM had
+to stay in main.py; and a bare `import solver` fails when main.py is
+imported as a module from another directory, so the lazy import falls
+back to inserting main.py's own directory into sys.path.
+
+**v4:** total f01–f10 **~66.9 ms vs v3 ~73.8 ms (1.10×)** on the
+harder hidden-like benchmark used here (f06 values EXACTLY weight/1000, the
+worst case for MITM; v3's own benchmark had an easier f06). Biggest gains:
+f06 MITM 20.3 → ~14.5 ms (1.40×), f04 8.0 → ~6.8 ms. What changed: MITM v4
+(adaptive Pareto pruning — stop pruning incrementally when a prune pass
+removes <5%, which keeps random cases fast and proportional cases fast;
+two-pointer combination instead of a per-entry bisect). Correctness:
+cross-checked against v3 on 5,000 randomized cases, 1,000 vs brute force,
+200 multi-case `solve_bytes` inputs — 0 mismatches; `check.py` PASS.
+Leaderboard note (measured): the live board ranks the 4 public examples,
+and those runs are dominated by Python startup + compiling `main.py`
+(~6.9 ms/run of the ~8.7 ms marginal per example; a trivial program that
+only reads the input already costs ~1.2 ms/run). Stripping comments and
+docstrings does NOT reduce compile time (4.73 → 4.71 ms) — compile time
+follows the code itself, not the comments. So v4's bigger file slightly
+raises the dev-board time even while the final hidden tests get faster, and
+the top-9 bar (12,800 µs ≈ 7.5 ms local marginal) is out of reach in pure
+Python: the compile + solve + startup floor is ~15 ms local even with a
+minimal file. The remaining lever is a lazy-import split (tiny `main.py`
++ heavy solver imported only for hard cases), not more solver tweaks.
+
+**v3:** total f01–f10 **60.74 ms vs v2 74.80 ms (1.23×)**; practice p1 2.96 → 2.79 ms. Biggest gains: f06 MITM 1.79×, f03 1.27×, f02 1.22×; slowest case N=20,000 W=60: 9.83 → 9.08 ms. What changed: MITM v3 (incremental Pareto prune), SWAR (cache setup, `ones` from byte pattern), fast path f02, pre-check all-fit, recalibrated dispatch. One correctness bug fixed during verification (n==1/n==2 shortcut was wrong — a core item can be heavier than the remaining capacity). Lower bound proven on this VM (pure Python): parsing alone ≈25 ms of the total, f06 n=28 ≈9 ms is the floor (MITM needs ~2¹⁵ subset ops; branch-and-bound also 9.2 ms), so the 0.3 ms target is unreachable in pure Python — v3 is near the floor.
 
 **v2:**
 
@@ -90,7 +142,10 @@ python3 check.py
 # practice (20 cases, N 80-120, W 500-800): ~0.07s wall incl. startup
 ```
 
-Beyond `check.py`, v3 was cross-checked against v2 on 1,550 randomized cases
+Beyond `check.py`, v4 was cross-checked against v3 on 5,000 randomized cases
+(all n up to 34, incl. near-proportional MITM shapes), 1,000 small-n cases
+against brute force, and 200 random multi-case `solve_bytes` inputs:
+0 mismatches. v3 was cross-checked against v2 on 1,550 randomized cases
 (plus brute force): 0 mismatches; determinism verified (2 runs byte-identical).
 v2 was cross-checked against v1 on 1,200 randomized cases
 across all regimes (5 seeds; small-n vs brute force, near-proportional

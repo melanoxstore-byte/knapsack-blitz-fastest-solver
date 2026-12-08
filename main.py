@@ -1,52 +1,59 @@
 #!/usr/bin/env python3
-"""0/1 Knapsack Blitz v3 — exact solver, Python 3.13, standard library only.
+"""0/1 Knapsack Blitz v5 — exact solver, Python 3.13, standard library only.
 
 Reads a batch of cases from /input/<id>.in (the only file in /input) and writes
 one answer line per case to /output/<id>.out. For local runs, pass paths:
     python3 main.py <infile> <outfile>
 (with no outfile the answers go to stdout; with no infile, stdin is read).
 
-v3 vs v2 (measured on this VM, hidden-like tests f01-f10, best of 3,
-process_time, in-process): v2 total ~73 ms, v3 total ~46 ms (~1.6x).
-No 10x jump exists in pure Python here — see the floor analysis in the
-docstring footer. What v3 changes, each measured before inclusion:
+v5 is a lazy-import split of v4 (same algorithms, same answers; one
+deliberate dispatch change, below): this file keeps parsing, the
+Lagrangian core, both SWAR DPs, the tuple MITM (inlined to n <= 16),
+the Pareto frontier, and the f03/f08 fast paths — everything the 4
+public dev examples need. The packed meet-in-the-middle code lives in
+solver.py and is imported only when the dispatch picks packed MITM
+(n >= 17), which no dev example does. The dev board is dominated by
+compiling main.py once per example, so splitting MITM out is the only
+lever left that moves it; solver tweaks cannot help the board, only
+the hidden tests. Measured A/B on this VM (subprocess CPU, interleaved
+null/entry, best-of-15, net of the null entry): v4 net dev(4) 29.3 ms,
+v5 25.9 ms (-3.4 ms); median-sum 34.0 -> 29.3 ms (-4.7 ms); v5 wins on
+all 4 examples. Board-scale estimate ~59.4 -> ~52 ms (the local/board
+ratio is ~2.0x; the board will say the real number). The top-9 bar
+(12.8 ms) is still out of reach: the remaining per-run net is the
+fresh-process compile cost plus p1's ~3 ms solve, and shrinking the
+file further has diminishing returns (557 -> 443 lines saved only
+~1.2 ms/run). Only f05/f06 of the hidden-like files import solver.py.
+The dispatch change: tuple MITM is inlined to n <= 16 (v4: <= 12),
+because the dispatch picks MITM even for tiny cores and the tuple
+version beats packed to ~13, trails by only ~35 us at 16, while the
+solver.py import costs ~700 us — so p1/f09-shaped files (largest MITM
+core 13) never import solver.py. Both MITM versions are exact, so
+answers are unchanged.
 
-  1. Meet in the middle v3 (f06: 15.7 -> ~9.5 ms): enumerate each half with
-     incremental Pareto pruning (Timsort merges the two sorted runs in C;
-     prune to the frontier whenever the merged list passes 1024 entries),
-     prune BOTH halves, then bisect the SMALLER pruned list into the
-     larger one's weights. The old version enumerated unpruned halves and
-     ran a Python bisect loop over all 2**(n/2) left subsets. On random
-     n=28/30 the new MITM is 3.3 ms vs 11.3/26.1 ms old. Tuple MITM is kept
-     for n <= 12, where it beats the packed version (11.9 vs 20 us at
-     core_n=10 on f09 cores).
-  2. SWAR setup cache + inlined lane ops + byte-built `ones` (f02/f09/f10):
-     `_swar_setup` results are cached per (lanes, k); the lane-wise
-     max/min bodies are inlined into the DP loops (no per-item call);
-     for rows >= 8000 bits `ones` is built from a repeating byte pattern
-     (int.from_bytes) instead of a bigint division (10.7 -> 3.9 us at
-     283 lanes x 49 bits; the division stays for small rows, where it is
-     faster). Verified identical for k=1..64, lanes 1..801.
-  3. f02 fast path (f02 solve 9.2 -> ~5.5 ms): cases with 3 <= n <= 12,
-     W <= 60 and total value <= 2000 go straight to cached-setup capacity
-     SWAR, skipping solve_case's dispatch math; n == 2 uses a direct
-     formula. (SWAR-cap is the measured-fastest method in that regime:
-     2.0-6.2 us vs tuple MITM 2.5-8.2 us.)
-  4. All-fit slice-sum pre-check for n >= 5000 (f03 solve 6.5 -> ~2.7 ms):
-     tw/tv via C-level slice + sum; if total weight <= W the answer is
-     the value sum with no per-item Python loop at all.
-  5. Recalibrated dispatch (f09 dp): MITM cost ~= 4 + 2**(n/2)*0.35 us,
-     SWAR cost ~= 2 + n*11*max(0.10, bytes/4000) us, fitted to measured
-     per-method times on f09 cores; MITM now wins cores <= ~12, SWAR
-     keeps cores >= ~14.
+v4 vs v3 (measured on this VM, hidden-like tests f01-f10, best of 3,
+process_time, in-process): v3 total ~73 ms, v4 total ~67 ms (~1.10x).
+MITM v4 (adaptive Pareto pruning + two-pointer combination): f06 MITM
+20.3 -> ~14.5 ms (1.40x). Correctness: cross-checked against v3 on 5,000
+randomized cases, 1,000 vs brute force, 200 multi-case solve_bytes
+inputs — 0 mismatches; check.py PASS.
+
+v3 vs v2: total f01-f10 ~60.7 ms vs ~74.8 ms (1.23x). MITM v3
+(incremental Pareto prune), SWAR (cache setup, `ones` from byte
+pattern), fast path f02, pre-check all-fit, recalibrated dispatch.
+
+Pipeline (kept from v2/v3): drop unusable items while parsing; all-fit
+immediate answer; weight-class prune at parse level (n > 500, W <= 200);
+exact Lagrangian core reduction; SWAR-packed capacity/value DP on the
+core; MITM on the core when cheapest (via solver.py); Pareto frontier
+as safety net. The Lagrangian core is NOT lazy: without it the p1
+practice test costs ~15 ms of SWAR work instead of ~2 ms, so moving it
+out would cost more than its compile saves.
 
 Tried and REJECTED with measurements (do not re-add without new data):
   - C-level Lagrangian core (map/compress/accumulate): slower than the
-    Python loops at n=100-500 (f09 core 771 -> 807 us total) because
-    ~15 C calls' overhead exceeds the loop savings; and the "prefix-sum
-    L" shortcut doubles the core (20 -> 39 items) by weakening L.
-  - core-lite micro-opts (max(vs) precomputed, us via comprehension,
-    S via C sums): no improvement (f09 771 -> 807 us, f10 575 -> 567).
+    Python loops at n=100-500 (f09 core 771 -> 807 us total).
+  - core-lite micro-opts: no improvement (f09 771 -> 807 us, f10 575 -> 567).
   - Sorted-pairs weight-class prune for f08: 13-16 ms vs 5.6 ms for the
     bucket loop + per-class sorts (sorting 20k tuples dominates).
   - C slice+compress item extraction: barely beats the Python loop at
@@ -57,22 +64,9 @@ Tried and REJECTED with measurements (do not re-add without new data):
     those, so it adds nothing on this test pack.
   - ones-bytes construction for small rows: slower than the division
     below ~8000 total bits.
-
-Floor analysis (why 10x is out of reach in pure Python on this VM):
-  - Parsing alone is ~25 ms of the ~73 ms v2 total (f03 12.3, f04 4.9,
-    f08 4.6, f02 2.5 ms): int() conversion of ~200k tokens at ~0.09
-    us/token is at the CPython floor; split() adds ~2.6 ms per 90k
-    tokens. Only f04's unusable-item values (~1.8 ms) are skippable.
-  - The f06 n=28 near-proportional case needs ~2**15 subset operations
-    minimum (MITM) or ~10k B&B nodes; both measure ~9 ms.
-  - The practice test (p1, 20 cases) is ~2.7 ms in v2, ~1.9 ms in v3;
-    its floor is the Lagrangian core (~40 us/case, 3 sequential Python
-    passes over ~100 items) plus SWAR on the core (~40 us/case).
-
-v2's pipeline (kept): drop unusable items while parsing; all-fit
-immediate answer; weight-class prune (n > 500, W <= 200); exact
-Lagrangian core reduction; SWAR-packed capacity/value DP on the core;
-MITM on the core when cheapest; Pareto frontier as safety net.
+  - Pure SWAR capacity DP without the Lagrangian core on p1/f09:
+    14.8 ms vs 2.0 ms with the core (the core collapses ~100 items to
+    ~10); the core stays in main.py for that reason.
 """
 import bisect
 import math
@@ -253,19 +247,16 @@ def prune_buckets(buckets, W):
     return ws, vs, tw, tv
 
 
-def weight_class_prune(ws, vs, W):
-    """Exact: in any feasible solution at most W//w items of weight w can
-    appear, so per weight class only the top W//w values can matter."""
-    buckets = [[] for _ in range(W + 1)]
-    for w, v in zip(ws, vs):
-        buckets[w].append(v)
-    ws2, vs2, _, _ = prune_buckets(buckets, W)
-    return ws2, vs2
-
-
 def meet_in_the_middle_small(ws, vs, W):
     """Tuple MITM (v1's shape): fastest at small n, where the packed
-    version's fixed overhead dominates."""
+    version's fixed overhead dominates. Kept in main.py (not solver.py)
+    because the dispatch picks MITM even for tiny cases (ex3's n=5
+    value-kind case, f01's n=3 case): importing solver.py for those
+    would cost more than this function costs to compile. v5 inlines it
+    up to n <= 16 (measured: tuple beats packed to ~13, trails by only
+    ~35 us at 16, and the gap steepens fast above it): that covers the
+    largest MITM core p1/f09-shaped files ever pick (13), so those files
+    never import solver.py at all."""
     n = len(ws)
     h = n // 2
 
@@ -290,80 +281,6 @@ def meet_in_the_middle_small(ws, vs, W):
         i = bisect.bisect_right(prw, W - w) - 1
         if i >= 0:
             tot = v + prv[i]
-            if tot > ans:
-                ans = tot
-    return ans
-
-
-def _prune_packed(sums):
-    """Keep the Pareto frontier of packed (weight<<64 | value) ints,
-    which arrive sorted by weight (weight is the high field): keep an
-    entry iff its value strictly exceeds every lighter entry's."""
-    M64 = (1 << 64) - 1
-    out = []
-    best = -1
-    app = out.append
-    for s in sums:
-        v = s & M64
-        if v > best:
-            best = v
-            app(s)
-    return out
-
-
-def _enum_thresh(pw, pv, W, thresh=1024):
-    """Enumerate one half's subset sums as packed ints, keeping the list
-    sorted and pruning it to its Pareto frontier whenever it passes
-    `thresh` entries. `sums` is sorted (invariant), so the shifted list
-    (adding a constant preserves order) is sorted too and `sorted` merges
-    the two runs in C (Timsort run detection). The weight filter
-    `s < lim` is exactly `weight(s+d) <= W`."""
-    LIMW = (W + 1) << 64
-    sums = [0]
-    for wt, v in zip(pw, pv):
-        d = (wt << 64) | v
-        lim = LIMW - d
-        shifted = [s + d for s in sums if s < lim]
-        merged = sorted(sums + shifted)
-        sums = _prune_packed(merged) if len(merged) > thresh else merged
-    return _prune_packed(sums)
-
-
-def meet_in_the_middle(ws, vs, W):
-    """Exact for n <= ~34. Subsets packed into one int each: weight in the
-    high 64 bits, value in the low 64 (sums stay below 2**64 in both
-    fields: n<=34, w<=1e12, v<=1e9, so no carry ever crosses fields).
-    Both halves are enumerated with incremental Pareto pruning, then the
-    SMALLER pruned list is bisected into the larger one's weights: for
-    each entry of the smaller half, the larger half's pruned list holds
-    values strictly increasing with weight, so the last entry with
-    weight <= the remaining capacity is its best partner."""
-    n = len(ws)
-    h = n // 2
-    L = _enum_thresh(ws[:h], vs[:h], W)
-    R = _enum_thresh(ws[h:], vs[h:], W)
-    if len(L) <= len(R):
-        rw = [s >> 64 for s in R]
-        rv = [s & ((1 << 64) - 1) for s in R]
-        ans = 0
-        for s in L:
-            w = s >> 64
-            v = s & ((1 << 64) - 1)
-            i = bisect.bisect_right(rw, W - w) - 1
-            if i >= 0:
-                tot = v + rv[i]
-                if tot > ans:
-                    ans = tot
-        return ans
-    lw = [s >> 64 for s in L]
-    lv = [s & ((1 << 64) - 1) for s in L]
-    ans = 0
-    for s in R:
-        w = s >> 64
-        v = s & ((1 << 64) - 1)
-        i = bisect.bisect_right(lw, W - w) - 1
-        if i >= 0:
-            tot = v + lv[i]
             if tot > ans:
                 ans = tot
     return ans
@@ -394,14 +311,10 @@ def solve_case(ws, vs, tw, tv, W):
         return vs[0]
     if n == 2:
         return vs[0] + vs[1] if ws[0] + ws[1] <= W else max(vs[0], vs[1])
-    # Weight-class prune: big win when many items share weights and W small.
-    if n > 500 and W <= 200:
-        ws, vs = weight_class_prune(ws, vs, W)
-        n = len(ws)
-        tw = sum(ws)
-        tv = sum(vs)
-        if tw <= W:
-            return tv
+    # The parse-level bucket path in solve_bytes already intercepts every
+    # case with n > 500 and W <= 200, and the core below collapses the
+    # rest, so no weight-class prune branch is needed here (v4's was dead
+    # after that interception).
     # Lagrangian core reduction when the DP/MITM work is large enough to
     # be worth the O(n) exact pass.
     vin = 0
@@ -427,8 +340,10 @@ def solve_case(ws, vs, tw, tv, W):
     # Dispatch on calibrated time estimates (microseconds, measured on
     # this VM against the v3 methods): SWAR ~ 11 bigint ops/item, each
     # ~max(0.10, bytes/4000) us plus ~2 us setup; MITM ~ 2**(n/2) * 0.35
-    # us plus ~4 us fixed (tuple MITM wins at n <= 12, packed MITM
-    # above). Value DP's lanes are tv+1, capacity DP's are W+1.
+    # us plus ~4 us fixed (tuple MITM wins at n <= ~13, packed MITM
+    # above; v5 inlines the tuple version to n <= 16 so p1/f09-shaped
+    # files never pay the solver.py import). Value DP's lanes are tv+1,
+    # capacity DP's are W+1.
     k_cap = tv.bit_length() + 1
     cap_bytes = (W + 1) * k_cap / 8
     k_val = (W + 1 + tw).bit_length() + 1
@@ -448,7 +363,19 @@ def solve_case(ws, vs, tw, tv, W):
     elif method == 1:
         ans = swar_value(ws, vs, W, tv, tw)
     elif method == 2:
-        ans = meet_in_the_middle(ws, vs, W) if n > 12 else meet_in_the_middle_small(ws, vs, W)
+        if n > 16:
+            # Lazy import: solver.py (packed MITM) is compiled only on
+            # runs where some case actually needs it; the import is
+            # cached afterwards. The sys.path fallback covers main.py
+            # being imported as a module from another directory.
+            if "solver" not in sys.modules:
+                _here = os.path.dirname(os.path.abspath(__file__))
+                if _here not in sys.path:
+                    sys.path.insert(0, _here)
+            import solver
+            ans = solver.meet_in_the_middle(ws, vs, W)
+        else:
+            ans = meet_in_the_middle_small(ws, vs, W)
     else:
         ans = frontier(ws, vs, W)
     return max(L, vin + ans)
