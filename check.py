@@ -102,12 +102,13 @@ def check_random():
     import main as solver
     bad = 0
     for idx, ((n, W, items), want) in enumerate(zip(cases, answers)):
-        use = [(w, v) for w, v in items if w <= W and v > 0]
-        tw = sum(w for w, _ in use)
-        tv = sum(v for _, v in use)
-        got = solver.solve_case(use, tw, tv, W)
+        ws = [w for w, v in items if w <= W and v > 0]
+        vs = [v for w, v in items if w <= W and v > 0]
+        tw = sum(ws)
+        tv = sum(vs)
+        got = solver.solve_case(ws, vs, tw, tv, W)
         if want is None:
-            want = solver.frontier(use, W)
+            want = solver.frontier(ws, vs, W)
         if got != want:
             bad += 1
             print(f"  FAIL case {idx} n={n} W={W}: got {got} want {want}")
