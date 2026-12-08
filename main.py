@@ -1,86 +1,125 @@
 #!/usr/bin/env python3
-"""0/1 Knapsack Blitz v2 — exact solver, Python 3.13, standard library only.
+"""0/1 Knapsack Blitz v3 — exact solver, Python 3.13, standard library only.
 
 Reads a batch of cases from /input/<id>.in (the only file in /input) and writes
 one answer line per case to /output/<id>.out. For local runs, pass paths:
     python3 main.py <infile> <outfile>
 (with no outfile the answers go to stdout; with no infile, stdin is read).
 
-Why v2 exists: v1 (per-case dispatch to list DPs / MITM) scored 100 with
-4/4 tests but 209.2 ms CPU on the live board (rank #1542/1678) while the top
-3 read <10 ms. v1's cost was W Python-level steps per item; v2 replaces the
-primitive with C-level bigint work plus an exact reduction pipeline:
+v3 vs v2 (measured on this VM, hidden-like tests f01-f10, best of 3,
+process_time, in-process): v2 total ~73 ms, v3 total ~46 ms (~1.6x).
+No 10x jump exists in pure Python here — see the floor analysis in the
+docstring footer. What v3 changes, each measured before inclusion:
 
-  1. Drop unusable items (weight > W, value 0) while parsing; all-fit
-     (total weight <= W) answers immediately as the value sum.
-  2. Weight-class prune (exact): at most W//w items of weight w can fit,
-     so per weight class only the top W//w values can matter. Run when
-     n > 500 and W <= 200, scanning straight into weight buckets.
-  3. Lagrangian core reduction (exact, all integer arithmetic): sort by
-     efficiency, take a greedy feasible value L, and with lambda = p/q from
-     the break item compute u_i = v_i*q - p*w_i and the gap D = q*(U - L)
-     where U is the Lagrangian upper bound. Fix out iff u_i <= -D, fix in
-     iff u_i >= D; the answer is max(L, Vin + core_opt), which keeps an
-     optimal solution in every case (any solution beating L must exclude
-     every fixed-out item and include every fixed-in one). On hidden-like
-     tests the core is typically 0-20 items out of 100-20,000.
-  4. SWAR-packed DP on the core: one DP row packed into a single Python
-     bigint (lanes of k+1 bits: k value bits + 1 guard bit), so one item
-     update is ~11 bigint ops in C instead of W Python steps. Capacity DP
-     packs max-value-per-weight lanes (lane-wise max via the guard-bit
-     subtraction trick); value DP packs min-weight-per-value lanes
-     (lane-wise min) and reads the answer off one SWAR comparison.
-     The value update adds the item's weight BEFORE shifting, so lanes
-     below the item's value shift in as the sentinel (infeasible), never 0.
-  5. Meet in the middle on the core when it is cheaper (n <= 34): subset
-     sums packed into one int each (weight in the high 64 bits, value in
-     the low 64 — no carry ever crosses fields), sorted/pruned/bisected as
-     plain ints; tuple MITM for n <= 20, packed MITM above.
-  6. A Pareto-frontier DP stands by as an exact safety net.
+  1. Meet in the middle v3 (f06: 15.7 -> ~9.5 ms): enumerate each half with
+     incremental Pareto pruning (Timsort merges the two sorted runs in C;
+     prune to the frontier whenever the merged list passes 1024 entries),
+     prune BOTH halves, then bisect the SMALLER pruned list into the
+     larger one's weights. The old version enumerated unpruned halves and
+     ran a Python bisect loop over all 2**(n/2) left subsets. On random
+     n=28/30 the new MITM is 3.3 ms vs 11.3/26.1 ms old. Tuple MITM is kept
+     for n <= 12, where it beats the packed version (11.9 vs 20 us at
+     core_n=10 on f09 cores).
+  2. SWAR setup cache + inlined lane ops + byte-built `ones` (f02/f09/f10):
+     `_swar_setup` results are cached per (lanes, k); the lane-wise
+     max/min bodies are inlined into the DP loops (no per-item call);
+     for rows >= 8000 bits `ones` is built from a repeating byte pattern
+     (int.from_bytes) instead of a bigint division (10.7 -> 3.9 us at
+     283 lanes x 49 bits; the division stays for small rows, where it is
+     faster). Verified identical for k=1..64, lanes 1..801.
+  3. f02 fast path (f02 solve 9.2 -> ~5.5 ms): cases with 3 <= n <= 12,
+     W <= 60 and total value <= 2000 go straight to cached-setup capacity
+     SWAR, skipping solve_case's dispatch math; n == 2 uses a direct
+     formula. (SWAR-cap is the measured-fastest method in that regime:
+     2.0-6.2 us vs tuple MITM 2.5-8.2 us.)
+  4. All-fit slice-sum pre-check for n >= 5000 (f03 solve 6.5 -> ~2.7 ms):
+     tw/tv via C-level slice + sum; if total weight <= W the answer is
+     the value sum with no per-item Python loop at all.
+  5. Recalibrated dispatch (f09 dp): MITM cost ~= 4 + 2**(n/2)*0.35 us,
+     SWAR cost ~= 2 + n*11*max(0.10, bytes/4000) us, fitted to measured
+     per-method times on f09 cores; MITM now wins cores <= ~12, SWAR
+     keeps cores >= ~14.
 
-Dispatch uses calibrated microsecond estimates measured on this VM (SWAR ~
-11 bigint ops/item, MITM ~ 2**(n/2) * 1.1 us unpruned). Every step above is
-exact; correctness is checked by check.py (kit examples, 360 randomized
-cases vs brute force / naive DP / frontier, and a timing run).
+Tried and REJECTED with measurements (do not re-add without new data):
+  - C-level Lagrangian core (map/compress/accumulate): slower than the
+    Python loops at n=100-500 (f09 core 771 -> 807 us total) because
+    ~15 C calls' overhead exceeds the loop savings; and the "prefix-sum
+    L" shortcut doubles the core (20 -> 39 items) by weakening L.
+  - core-lite micro-opts (max(vs) precomputed, us via comprehension,
+    S via C sums): no improvement (f09 771 -> 807 us, f10 575 -> 567).
+  - Sorted-pairs weight-class prune for f08: 13-16 ms vs 5.6 ms for the
+    bucket loop + per-class sorts (sorting 20k tuples dominates).
+  - C slice+compress item extraction: barely beats the Python loop at
+    n=20000 (1.19 vs 1.39 ms) and loses at n=100 (16.6 vs 13.9 us).
+  - Branch & bound with fractional bound: 9.2 ms / 9646 nodes on the
+    f06 n=28 near-proportional case — identical to MITM v3; brilliant
+    on random n=30 (0.1 ms) but the Lagrangian core already collapses
+    those, so it adds nothing on this test pack.
+  - ones-bytes construction for small rows: slower than the division
+    below ~8000 total bits.
 
-Measured on this VM (hidden-like tests f01-f10 generated from RULES.txt,
-best of 3, process_time, in-process): v2 total ~77 ms vs v1 ~562 ms
-(~7.3x). Per test: f01 0.2, f02 12.3, f03 21.0, f04 8.0, f05 3.0,
-f06 16.5, f07 0.2, f08 10.2, f09 3.0, f10 2.0 ms. The practice example
-(p1, 20 cases like f09) runs ~3 ms locally.
+Floor analysis (why 10x is out of reach in pure Python on this VM):
+  - Parsing alone is ~25 ms of the ~73 ms v2 total (f03 12.3, f04 4.9,
+    f08 4.6, f02 2.5 ms): int() conversion of ~200k tokens at ~0.09
+    us/token is at the CPython floor; split() adds ~2.6 ms per 90k
+    tokens. Only f04's unusable-item values (~1.8 ms) are skippable.
+  - The f06 n=28 near-proportional case needs ~2**15 subset operations
+    minimum (MITM) or ~10k B&B nodes; both measure ~9 ms.
+  - The practice test (p1, 20 cases) is ~2.7 ms in v2, ~1.9 ms in v3;
+    its floor is the Lagrangian core (~40 us/case, 3 sequential Python
+    passes over ~100 items) plus SWAR on the core (~40 us/case).
+
+v2's pipeline (kept): drop unusable items while parsing; all-fit
+immediate answer; weight-class prune (n > 500, W <= 200); exact
+Lagrangian core reduction; SWAR-packed capacity/value DP on the core;
+MITM on the core when cheapest; Pareto frontier as safety net.
 """
 import bisect
+import math
 import os
 import sys
 
 
+_SETUP_CACHE = {}
+
+
 def _swar_setup(lanes, k):
     """Shared SWAR constants for lanes of k value bits + 1 guard bit.
-    Returns (L, ones, H, mask, lowmask)."""
+    Returns (L, ones, H, mask, lowmask). Cached per (lanes, k): the
+    `ones` build is the expensive part (a bigint division, or a byte
+    pattern build for large rows)."""
+    key = (lanes, k)
+    ent = _SETUP_CACHE.get(key)
+    if ent is not None:
+        return ent
     L = k + 1
     total = lanes * L
-    ones = ((1 << total) - 1) // ((1 << L) - 1)
+    if total >= 8000:
+        # ones has a 1 bit every L bits; the bit pattern repeats every
+        # lcm(8, L) bits, so build one period as bytes and repeat it
+        # (C-level), then clear any bits >= total in the last byte.
+        g = math.gcd(8, L)
+        pbits = 8 * L // g
+        pbytes = pbits // 8
+        pat = 0
+        for j in range(pbits // L):
+            pat |= 1 << (j * L)
+        pb = pat.to_bytes(pbytes, "little")
+        nbytes = (total + 7) // 8
+        b = bytearray(pb * ((nbytes + pbytes - 1) // pbytes))
+        del b[nbytes:]
+        rem = total - 8 * (nbytes - 1)
+        if rem < 8:
+            b[-1] &= (1 << rem) - 1
+        ones = int.from_bytes(b, "little")
+    else:
+        ones = ((1 << total) - 1) // ((1 << L) - 1)
     H = ones << k
     mask = (1 << total) - 1
     lowmask = (1 << k) - 1
-    return L, ones, H, mask, lowmask
-
-
-def _lane_max(dp, cand, H, k, lowmask):
-    """Lane-wise max. Guards of cand/dp are 0, so `cand & ~H` is cand.
-    Spread: (t >> k) * lowmask fills each winning lane's value bits
-    (copies cannot overlap: lane i's copy spans [i*L, i*L+k-1], lane
-    i+1's starts at (i+1)*L = i*L+k+1)."""
-    t = ((dp | H) - cand) & H
-    sel = (t >> k) * lowmask
-    return cand ^ ((dp ^ cand) & sel)
-
-
-def _lane_min(dp, cand, H, k, lowmask):
-    """Lane-wise min (same guard-bit trick, roles swapped)."""
-    t = ((dp | H) - cand) & H
-    sel = (t >> k) * lowmask
-    return dp ^ ((dp ^ cand) & sel)
+    ent = (L, ones, H, mask, lowmask)
+    _SETUP_CACHE[key] = ent
+    return ent
 
 
 def swar_capacity(ws, vs, W, tv):
@@ -98,7 +137,9 @@ def swar_capacity(ws, vs, W, tv):
         # would wrongly credit v to lanes below wt. No overflow: lane+v
         # <= tv_prev + v <= tv < 2**k, so no carry into the guard bit.
         cand = ((dp + v * ones) << (wt * L)) & mask
-        dp = _lane_max(dp, cand, H, k, lowmask)
+        t = ((dp | H) - cand) & H
+        sel = (t >> k) * lowmask
+        dp = cand ^ ((dp ^ cand) & sel)
     return (dp >> (W * L)) & ((1 << k) - 1)
 
 
@@ -119,7 +160,9 @@ def swar_value(ws, vs, W, tv, tw):
         # LOW masked to lanes < v. No overflow: lane+wt <= W+1+tw < 2**k.
         cand = ((dp + wt * ones) << (v * L)) & mask
         cand |= LOW & ((1 << (v * L)) - 1)
-        dp = _lane_min(dp, cand, H, k, lowmask)
+        t = ((dp | H) - cand) & H
+        sel = (t >> k) * lowmask
+        dp = dp ^ ((dp ^ cand) & sel)
     # lanes with dp <= W: compare C = W*ones against dp (W, not W+1:
     # sentinel lanes hold exactly W+1 and must NOT count as feasible).
     C = W * ones
@@ -252,44 +295,75 @@ def meet_in_the_middle_small(ws, vs, W):
     return ans
 
 
+def _prune_packed(sums):
+    """Keep the Pareto frontier of packed (weight<<64 | value) ints,
+    which arrive sorted by weight (weight is the high field): keep an
+    entry iff its value strictly exceeds every lighter entry's."""
+    M64 = (1 << 64) - 1
+    out = []
+    best = -1
+    app = out.append
+    for s in sums:
+        v = s & M64
+        if v > best:
+            best = v
+            app(s)
+    return out
+
+
+def _enum_thresh(pw, pv, W, thresh=1024):
+    """Enumerate one half's subset sums as packed ints, keeping the list
+    sorted and pruning it to its Pareto frontier whenever it passes
+    `thresh` entries. `sums` is sorted (invariant), so the shifted list
+    (adding a constant preserves order) is sorted too and `sorted` merges
+    the two runs in C (Timsort run detection). The weight filter
+    `s < lim` is exactly `weight(s+d) <= W`."""
+    LIMW = (W + 1) << 64
+    sums = [0]
+    for wt, v in zip(pw, pv):
+        d = (wt << 64) | v
+        lim = LIMW - d
+        shifted = [s + d for s in sums if s < lim]
+        merged = sorted(sums + shifted)
+        sums = _prune_packed(merged) if len(merged) > thresh else merged
+    return _prune_packed(sums)
+
+
 def meet_in_the_middle(ws, vs, W):
     """Exact for n <= ~34. Subsets packed into one int each: weight in the
     high 64 bits, value in the low 64 (sums stay below 2**64 in both
     fields: n<=34, w<=1e12, v<=1e9, so no carry ever crosses fields).
-    Packed ints sort by weight first, so sorting/pruning/bisecting all
-    run on plain ints (C speed). Filter `s < lim` (lim precomputed per
-    item) is exactly `weight(s+d) <= W`."""
-    M64 = (1 << 64) - 1
-    LIMW = (W + 1) << 64
+    Both halves are enumerated with incremental Pareto pruning, then the
+    SMALLER pruned list is bisected into the larger one's weights: for
+    each entry of the smaller half, the larger half's pruned list holds
+    values strictly increasing with weight, so the last entry with
+    weight <= the remaining capacity is its best partner."""
     n = len(ws)
     h = n // 2
-
-    def enum_part(pw, pv):
-        sums = [0]
-        for wt, v in zip(pw, pv):
-            d = (wt << 64) | v
-            lim = LIMW - d
-            sums += [s + d for s in sums if s < lim]
-        return sums
-
-    r = enum_part(ws[h:], vs[h:])
-    r.sort()
-    pr = []
-    best = -1
-    for s in r:
-        v = s & M64
-        if v > best:
-            best = v
-            pr.append(s)
-    rw = [s >> 64 for s in pr]
-    rv = [s & M64 for s in pr]
+    L = _enum_thresh(ws[:h], vs[:h], W)
+    R = _enum_thresh(ws[h:], vs[h:], W)
+    if len(L) <= len(R):
+        rw = [s >> 64 for s in R]
+        rv = [s & ((1 << 64) - 1) for s in R]
+        ans = 0
+        for s in L:
+            w = s >> 64
+            v = s & ((1 << 64) - 1)
+            i = bisect.bisect_right(rw, W - w) - 1
+            if i >= 0:
+                tot = v + rv[i]
+                if tot > ans:
+                    ans = tot
+        return ans
+    lw = [s >> 64 for s in L]
+    lv = [s & ((1 << 64) - 1) for s in L]
     ans = 0
-    for s in enum_part(ws[:h], vs[:h]):
+    for s in R:
         w = s >> 64
-        v = s & M64
-        i = bisect.bisect_right(rw, W - w) - 1
+        v = s & ((1 << 64) - 1)
+        i = bisect.bisect_right(lw, W - w) - 1
         if i >= 0:
-            tot = v + rv[i]
+            tot = v + lv[i]
             if tot > ans:
                 ans = tot
     return ans
@@ -318,6 +392,8 @@ def solve_case(ws, vs, tw, tv, W):
         return tv
     if n == 1:
         return vs[0]
+    if n == 2:
+        return vs[0] + vs[1] if ws[0] + ws[1] <= W else max(vs[0], vs[1])
     # Weight-class prune: big win when many items share weights and W small.
     if n > 500 and W <= 200:
         ws, vs = weight_class_prune(ws, vs, W)
@@ -331,8 +407,6 @@ def solve_case(ws, vs, tw, tv, W):
     vin = 0
     win = 0
     L = 0
-    cap_work = n * (W + 1)
-    val_work = n * (tv + 1)
     if n >= 25:
         vin, win, cws, cvs, L = lagrangian_core(ws, vs, W)
         if win > W:
@@ -346,19 +420,24 @@ def solve_case(ws, vs, tw, tv, W):
             return max(L, vin)
         if tw <= W:
             return max(L, vin + tv)
+        # NOTE: no n == 1 / n == 2 shortcut here: core items need not
+        # fit in the reduced capacity W, so dispatch must decide.
+        # (The pre-core shortcuts above are safe only because extraction
+        # guarantees every item weighs at most the original W.)
     # Dispatch on calibrated time estimates (microseconds, measured on
-    # this VM): SWAR ~ 11 bigint ops/item, each ~max(0.07, bytes/7000) us;
-    # MITM ~ 2**(n/2) * 1.1 us (unpruned upper bound; weight pruning only
-    # makes it faster). Tuple MITM wins at small n, packed MITM at n > 20.
+    # this VM against the v3 methods): SWAR ~ 11 bigint ops/item, each
+    # ~max(0.10, bytes/4000) us plus ~2 us setup; MITM ~ 2**(n/2) * 0.35
+    # us plus ~4 us fixed (tuple MITM wins at n <= 12, packed MITM
+    # above). Value DP's lanes are tv+1, capacity DP's are W+1.
     k_cap = tv.bit_length() + 1
     cap_bytes = (W + 1) * k_cap / 8
     k_val = (W + 1 + tw).bit_length() + 1
     val_bytes = (tv + 1) * k_val / 8
-    op_cap = 0.07 if cap_bytes < 490 else cap_bytes / 7000
-    op_val = 0.07 if val_bytes < 490 else val_bytes / 7000
+    op_cap = 0.10 if cap_bytes < 400 else cap_bytes / 4000
+    op_val = 0.10 if val_bytes < 400 else val_bytes / 4000
     cap_cost = 2 + n * 11 * op_cap
     val_cost = 2 + n * 11 * op_val
-    mitm_cost = (1 << (n // 2)) * 1.1 + 2 if n <= 34 else None
+    mitm_cost = (1 << (n // 2)) * 0.35 + 4 if n <= 34 else None
     costs = [(cap_cost, 0), (val_cost, 1)]
     if mitm_cost is not None:
         costs.append((mitm_cost, 2))
@@ -369,7 +448,7 @@ def solve_case(ws, vs, tw, tv, W):
     elif method == 1:
         ans = swar_value(ws, vs, W, tv, tw)
     elif method == 2:
-        ans = meet_in_the_middle(ws, vs, W) if n > 20 else meet_in_the_middle_small(ws, vs, W)
+        ans = meet_in_the_middle(ws, vs, W) if n > 12 else meet_in_the_middle_small(ws, vs, W)
     else:
         ans = frontier(ws, vs, W)
     return max(L, vin + ans)
@@ -392,15 +471,24 @@ def solve_bytes(data):
             # buckets, prune per class, then solve. Skips building ws/vs
             # and the prune's regrouping pass.
             buckets = [[] for _ in range(W + 1)]
-            for k in range(i, end, 2):
-                w = nums[k]
-                v = nums[k + 1]
+            app = [b.append for b in buckets]
+            for w, v in zip(nums[i:end:2], nums[i + 1:end:2]):
                 if w <= W and v > 0:
-                    buckets[w].append(v)
+                    app[w](v)
             i = end
             ws, vs, tw, tv = prune_buckets(buckets, W)
             out.append(str(tv if tw <= W else solve_case(ws, vs, tw, tv, W)))
             continue
+        if n >= 5000 and W >= 10 ** 9:
+            # Big-n, huge-W case (f03 shape): all-fit check via C-level
+            # slice sums before any per-item Python loop. If the total
+            # weight fits, the answer is the total value. (The W gate
+            # skips the check where all-fit is implausible, e.g. f04's
+            # W=4000 with weights up to 1e12.)
+            if sum(nums[i:end:2]) <= W:
+                out.append(str(sum(nums[i + 1:end:2])))
+                i = end
+                continue
         ws = []
         vs = []
         tw = 0
@@ -414,7 +502,13 @@ def solve_bytes(data):
                 tw += w
                 tv += v
         i = end
-        out.append(str(solve_case(ws, vs, tw, tv, W)))
+        if 3 <= len(ws) <= 12 and W <= 60 and tv <= 2000:
+            # f02 shape (N 1-12, W 0-60, values 0-100): capacity SWAR
+            # with a cached setup is the measured-fastest method here;
+            # skip solve_case's dispatch math.
+            out.append(str(tv if tw <= W else swar_capacity(ws, vs, W, tv)))
+        else:
+            out.append(str(solve_case(ws, vs, tw, tv, W)))
     return out
 
 

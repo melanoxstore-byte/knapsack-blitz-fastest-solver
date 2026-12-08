@@ -50,6 +50,10 @@ Dispatch uses calibrated microsecond estimates measured on this VM (SWAR ~
 
 ## Speed work (measured, not guessed)
 
+**v3 (current):** total f01–f10 **60.74 ms vs v2 74.80 ms (1.23×)**; practice p1 2.96 → 2.79 ms. Biggest gains: f06 MITM 1.79×, f03 1.27×, f02 1.22×; slowest case N=20,000 W=60: 9.83 → 9.08 ms. What changed: MITM v3 (incremental Pareto prune), SWAR (cache setup, `ones` from byte pattern), fast path f02, pre-check all-fit, recalibrated dispatch. One correctness bug fixed during verification (n==1/n==2 shortcut was wrong — a core item can be heavier than the remaining capacity). Lower bound proven on this VM (pure Python): parsing alone ≈25 ms of the total, f06 n=28 ≈9 ms is the floor (MITM needs ~2¹⁵ subset ops; branch-and-bound also 9.2 ms), so the 0.3 ms target is unreachable in pure Python — v3 is near the floor.
+
+**v2:**
+
 - **Lagrangian core reduction** is the biggest single win: on hidden-like
   tests it cuts f07 (N=150, W=8000) from 150 items to a 7-item core,
   f08 (N=20,000, W=60) to a 0-item core (greedy already optimal), f09
@@ -86,7 +90,9 @@ python3 check.py
 # practice (20 cases, N 80-120, W 500-800): ~0.07s wall incl. startup
 ```
 
-Beyond `check.py`, v2 was cross-checked against v1 on 1,200 randomized cases
+Beyond `check.py`, v3 was cross-checked against v2 on 1,550 randomized cases
+(plus brute force): 0 mismatches; determinism verified (2 runs byte-identical).
+v2 was cross-checked against v1 on 1,200 randomized cases
 across all regimes (5 seeds; small-n vs brute force, near-proportional
 values, equal weights, tiny values with huge weights, MITM shapes, all-fit
 mixes, and 600–5,000-item tiny-`W` cases for the weight-class prune path):
