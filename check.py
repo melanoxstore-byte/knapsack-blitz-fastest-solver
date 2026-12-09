@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""check.py — verify main.py: kit examples, brute-force random cases, an
-independent naive DP on larger random cases in all four bound regimes, and a
-timing run over the practice test. Exit 0 only if everything passes.
+"""check.py — verify main.py (v6 stub) + solver.py: kit examples,
+brute-force random cases, an independent naive DP on larger random cases
+in all four bound regimes, and a timing run over the practice test.
+Exit 0 only if everything passes.
 
 Usage: python3 check.py [kit-examples-dir]
 """
@@ -99,7 +100,7 @@ def check_random():
     # The MITM/value regimes have W too large for naive_dp; use brute-free
     # cross-check: re-solve with a second independent method via frontier.
     sys.path.insert(0, str(HERE))
-    import main as solver
+    import solver
     bad = 0
     for idx, ((n, W, items), want) in enumerate(zip(cases, answers)):
         ws = [w for w, v in items if w <= W and v > 0]
