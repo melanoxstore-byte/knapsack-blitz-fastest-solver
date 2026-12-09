@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check.py — verify main.py (v6 stub) + solver.py: kit examples,
+"""check.py — verify main.py (v7 stub) + core.py/heavy.py: kit examples,
 brute-force random cases, an independent naive DP on larger random cases
 in all four bound regimes, and a timing run over the practice test.
 Exit 0 only if everything passes.
@@ -100,16 +100,17 @@ def check_random():
     # The MITM/value regimes have W too large for naive_dp; use brute-free
     # cross-check: re-solve with a second independent method via frontier.
     sys.path.insert(0, str(HERE))
-    import solver
+    import core
+    import heavy
     bad = 0
     for idx, ((n, W, items), want) in enumerate(zip(cases, answers)):
         ws = [w for w, v in items if w <= W and v > 0]
         vs = [v for w, v in items if w <= W and v > 0]
         tw = sum(ws)
         tv = sum(vs)
-        got = solver.solve_case(ws, vs, tw, tv, W)
+        got = core.solve_case(ws, vs, tw, tv, W)
         if want is None:
-            want = solver.frontier(ws, vs, W)
+            want = heavy.frontier(ws, vs, W)
         if got != want:
             bad += 1
             print(f"  FAIL case {idx} n={n} W={W}: got {got} want {want}")

@@ -50,7 +50,50 @@ Dispatch uses calibrated microsecond estimates measured on this VM (SWAR ~
 
 ## Speed work (measured, not guessed)
 
-**v6 (unsubmitted, 2026-12-09 — in repo, NOT committed/pushed/submitted):** full lazy split of v5. `main.py` is now a 117-line stub (3.439 byte, compile ~0,9 ms vs v5 ~3,3 ms) that only parses, answers all-fit (C slice sums) and tiny (n ≤ 16, tuple MITM) cases inline, and imports `solver.py` — which now holds the Lagrangian core, both SWAR DPs, weight-class prune, Pareto frontier, packed MITM and dispatch — only when some case is hard. Dev-board A/B on this VM (subprocess CPU, interleaved null/entry, median of 25–40 nets per example): v5 median-sum **29,0 / 25,6 ms** (two runs) vs v6 **11,6 / 14,3 ms** — ~2,0–2,5× faster; per-file medians ex1 6,8→1,6–3,1, ex2 7,1→2,0, ex3 5,2–6,3→1,7–2,7, p1 9,9→6,3–6,5 ms. Board-scale estimate ≈ **21–25 ms** (was 48,3 ms live) — still above the top-9 bar (12,8 ms), so Top 3 is NOT credible yet; the remaining per-run cost is the stub compile (~0,9 ms) + p1's solver import (~2,9 ms compile) + p1 solve (~2,4 ms) + interpreter residual (~1 ms). Hidden-like totals do NOT regress: in-process solve f01–f10 (reconstructed) 20,96 ms (v5) → 20,98 ms (v6); subprocess median-sum over the 10 hidden-like files 263,0 → 217,0 ms, v6 wins or ties on every file. Correctness: 5.000 random cases vs v5 0 mismatch, 1.000 vs brute force 0 mismatch, 200 multi-case solve_bytes 0 mismatch, answers byte-identical to v5 on all 14 files, `check.py` PASS, determinism verified (2 runs byte-identical). Rejected with new measurements: branch & bound on the hard f06 (values exactly w/1000, W=sum//2) — does not finish in >4 min vs packed MITM 15 ms/case; level-2 lazy split (value DP + packed MITM into solver2.py) — dev-board gain inside measurement noise (median-sum 12,0 vs 11,6–13,6 ms) while adding a cross-import, rejected. Full numbers in KNAPSACK-V6-REPORT-2026-12-09.md. v5 files backed up at ~/workspace/make-fun/v5-backup-knapsack-2026-12-09/.
+**v7 (2026-12-09 — in repo, NOT committed/pushed/submitted):** split of v6's
+`solver.py` into two lazy modules. `main.py` stays a tiny stub (4.160 byte,
+compile ~0,76 ms) that only parses, answers all-fit and tiny (n ≤ 16) cases
+inline, and imports `core.py` — Lagrangian core, capacity SWAR, weight-class
+prune, dispatch — only for hard cases; `heavy.py` — value SWAR, packed MITM,
+frontier — only when the dispatch actually picks one of those. Three measured
+changes on top of the split: (1) dispatch recalibrated from measured times
+(SW​AR-capacity beats packed MITM ~2× on small cores, so the v6 coefficients
+overestimated SWAR ~2,7× and underestimated MITM; op divisor 4000→10000,
+MITM coefficient 0,35→0,5); (2) the dispatch charges heavy.py's ~1 ms compile
+to the value/MITM estimates while it is not yet imported, so a marginal MITM
+win on a tiny core no longer drags in an import costing 100× the saving —
+p1, f04 and f07 no longer import heavy at all; (3) the hard-case filter
+iterates `zip()` over two C-level slices instead of an index loop (measured
+faster on large cases: f04 −0,46 ms, f03 case 3 −0,47 ms). Measured on this VM
+(CPU time, `process_time`, median of 50, separate processes): in-process
+`solve_bytes` total over all 14 files **v6 72,20 ms → v7 71,43 ms (−0,77 ms)**;
+per file p1 −0,21, f02 −0,30, f03 −0,37, f04 −0,04, f05 −0,06, f08 −0,10,
+f09 −0,05, ex1/f01/ex2/ex3 ~0; losses f06 +0,24, f10 +0,12. Compile
+(`compile()`, CPU time): stub 0,75→0,76 ms, `core.py` 1,86 ms vs v6's
+`solver.py` ~3,8 ms, `heavy.py` 0,89 ms; import profile (fresh subprocess):
+v6 imports solver for 8 files, v7 imports core for 9 and heavy for only 3 —
+total compile across the 14 files ~41,0 ms → ~30,1 ms (**−10,9 ms**).
+Subprocess entry-CPU total (40 reps, randomized order, median): 498,6 → 497,6
+ms (−0,9 ms) — inside the per-file noise (±1–3 ms IQR), so the subprocess
+total alone does not prove the gain, but both deterministic components
+(compile, in-process solve) favor v7 and no file regresses beyond noise.
+Dev-board estimate: v6 read 40,5 ms live; v7's dev advantage is ~2 ms (p1's
+import saving 1,88 ms + solve −0,2 ms) → **~38 ms** — still above the top-9
+bar (12,8 ms), so Top 9 is NOT credible yet; the hidden-pack advantage
+(~7 ms of the ~9 ms total) helps the qualifying wall-clock and the heat CPU
+instead. Correctness: `check.py` PASS (360/360 random), 5.000 random cases
+vs v6 0 mismatch, 1.000 vs brute force 0 mismatch, 200 multi-case
+`solve_bytes` 0 mismatch, answers byte-identical to v6 on all 14 files,
+determinism verified (2 runs byte-identical). Rejected with new measurements:
+comprehension + `zip(*pairs)` filter — wins only when few items pass the
+filter (f04 −0,5 ms) but loses when many pass (f03 case 3 +1,04 ms) and on
+tiny cases (f02 +0,03 ms / 50 cases); stripping docstrings — saves only
+~1,5 ms total across all files, not worth losing the documentation; B&B on
+f06, vectorized prune, packed-sort f08, map+compress filter (all already
+rejected in v6). Full numbers in
+`~/workspace/make-fun/knapsack-v7-report-2026-12-09.md`.
+
+**v6 (submitted 2026-12-09 14:19 WIB, live #99/prize #98, 40,5 ms):** full lazy split of v5. `main.py` is now a 117-line stub (3.439 byte, compile ~0,9 ms vs v5 ~3,3 ms) that only parses, answers all-fit (C slice sums) and tiny (n ≤ 16, tuple MITM) cases inline, and imports `solver.py` — which now holds the Lagrangian core, both SWAR DPs, weight-class prune, Pareto frontier, packed MITM and dispatch — only when some case is hard. Dev-board A/B on this VM (subprocess CPU, interleaved null/entry, median of 25–40 nets per example): v5 median-sum **29,0 / 25,6 ms** (two runs) vs v6 **11,6 / 14,3 ms** — ~2,0–2,5× faster; per-file medians ex1 6,8→1,6–3,1, ex2 7,1→2,0, ex3 5,2–6,3→1,7–2,7, p1 9,9→6,3–6,5 ms. Board-scale estimate ≈ **21–25 ms** (was 48,3 ms live) — still above the top-9 bar (12,8 ms), so Top 3 is NOT credible yet; the remaining per-run cost is the stub compile (~0,9 ms) + p1's solver import (~2,9 ms compile) + p1 solve (~2,4 ms) + interpreter residual (~1 ms). Hidden-like totals do NOT regress: in-process solve f01–f10 (reconstructed) 20,96 ms (v5) → 20,98 ms (v6); subprocess median-sum over the 10 hidden-like files 263,0 → 217,0 ms, v6 wins or ties on every file. Correctness: 5.000 random cases vs v5 0 mismatch, 1.000 vs brute force 0 mismatch, 200 multi-case solve_bytes 0 mismatch, answers byte-identical to v5 on all 14 files, `check.py` PASS, determinism verified (2 runs byte-identical). Rejected with new measurements: branch & bound on the hard f06 (values exactly w/1000, W=sum//2) — does not finish in >4 min vs packed MITM 15 ms/case; level-2 lazy split (value DP + packed MITM into solver2.py) — dev-board gain inside measurement noise (median-sum 12,0 vs 11,6–13,6 ms) while adding a cross-import, rejected. Full numbers in KNAPSACK-V6-REPORT-2026-12-09.md. v5 files backed up at ~/workspace/make-fun/v5-backup-knapsack-2026-12-09/.
 
 **v5 (submitted, live #201, 48,3 ms):** lazy-import split of v4 — `main.py` 557 → 464 lines,
 packed MITM moved to `solver.py`, imported only when the dispatch picks
