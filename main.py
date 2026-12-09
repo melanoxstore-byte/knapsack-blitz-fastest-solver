@@ -1,22 +1,5 @@
 #!/usr/bin/env python3
-"""0/1 Knapsack Blitz v7 — tiny stub, core imported lazily, heavy lazily after it.
-
-v7 splits v6's solver.py in two: core.py (Lagrangian core + capacity SWAR +
-dispatch) is imported only for hard cases, and heavy.py (value SWAR, packed
-MITM, frontier) only when the dispatch actually picks one of those. The
-dispatch is recalibrated from measured times (SWAR-capacity beats packed
-MITM ~2x on small cores, so MITM no longer wins them). The tiny-case path
-(n <= 16) is inlined without closures and uses the manual append loop
-(fastest for n <= 16); the hard-case filter in core.solve_one iterates
-zip() over two C-level slices (measured faster than the index loop on
-large cases: f04 -0.46 ms, f03 case 3 -0.47 ms). A comprehension +
-zip(*pairs) filter was measured and REJECTED: it wins only when few items
-pass the filter (f04), but loses when many pass (f03 case 3, +1.04 ms)
-and on tiny cases (f02, +0.03 ms / 50 cases).
-Answers are identical to v6 (same algorithms, same dispatch outcomes on
-every measured file except the small-core MITM->SWAR flips, which are
-exact either way).
-"""
+"""Knapsack Blitz v8: tiny stub, lazy core/heavy, fast exit."""
 import os
 import sys
 
@@ -24,9 +7,6 @@ _bisect = None
 
 
 def _mitm(ws, vs, W):
-    """Tuple MITM, exact for small n. No closures: the left half is
-    enumerated, sorted and pruned; the right half is enumerated and combined
-    on the fly via bisect."""
     global _bisect
     if _bisect is None:
         import bisect as _bisect
@@ -121,6 +101,9 @@ def main(argv):
         text += "\n"
     if out_path is None:
         sys.stdout.write(text)
+        # os._exit(0) below skips stdio flush: flush explicitly or the
+        # stdout answer is lost (buffered when redirected to a file/pipe).
+        sys.stdout.flush()
     else:
         with open(out_path, "w") as f:
             f.write(text)
@@ -128,3 +111,7 @@ def main(argv):
 
 if __name__ == "__main__":
     main(sys.argv)
+    # Skip interpreter shutdown (Py_Finalize teardown ~4-5 ms CPU per
+    # process, counted by the board): output is already written and the
+    # file closed / stdout flushed above, so nothing is lost.
+    os._exit(0)

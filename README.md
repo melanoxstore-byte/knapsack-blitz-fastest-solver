@@ -50,7 +50,35 @@ Dispatch uses calibrated microsecond estimates measured on this VM (SWAR ~
 
 ## Speed work (measured, not guessed)
 
-**v7 (2026-12-09 — in repo, NOT committed/pushed/submitted):** split of v6's
+**v8 (2026-12-09 — in repo, NOT committed/pushed/submitted):** fast exit.
+`main.py` calls `os._exit(0)` after `main()` returns, skipping interpreter
+shutdown (`Py_Finalize` teardown, ~4–5 ms CPU per process — counted by the
+board, whose metric is total process CPU net of a null control; see
+`~/workspace/make-fun/knapsack-board-metric-2026-12-09.md`). Output is
+already written and the file closed before the exit; the stdout branch
+flushes explicitly (`sys.stdout.flush()`) because `_exit` skips stdio
+flush — verified load-bearing: without the flush the stdout answer is
+0 bytes. `main.py` docstrings golfed (4.160 → 3.351 byte). Measured
+grador-like (fresh `__pycache__` per run, subprocess CPU via `getrusage`,
+net of the null entry, 50 reps interleaved): dev-sum **v7 17,23 ms → v8
+−1,62 ms** (per-file nets ex1 −2,07, ex2 −2,83, ex3 −2,45, p1 +5,73);
+the `_exit`-only variant measured −2,02 ms in an independent run, so the
+golf adds ~−0,9 ms on top. **Board prediction ≈ 0 µs** (the board clamps
+each run at 0 and the net is negative) — a PREDICTION, not a result: only
+a real submit can confirm it, and the live board's grade-to-grade variance
+is large (v7 read 17,7 ms vs ~31 ms predicted from the v5/v6 factor).
+Top-9 bar is now prize #9 = 9.500 µs (rank 1–9 all read 0 µs). Correctness:
+`check.py` PASS; 5.000 random cases v7 vs v8 0 mismatch; 1.000/1.000 vs
+brute force; determinism verified (2 runs byte-identical); edge cases
+(empty input, t=0, W=0, huge W, n=0, all-fit) identical via file-out and
+stdout. Rejected with new measurements: golfing `core.py` docstrings
+(−0,03 ms dev-sum, mixed per-file, p1 +0,06 — no gain, documentation
+kept); tightening the p1 solve (not pursued: ~1 ms max, algorithmic risk,
+dev-sum already negative); C1/C2 from the earlier v8 attempt (prune
+`accumulate` +6,1 ms on f06, skip-filter −0,41 ms below the ±0,5 ms bar).
+Full numbers in `~/workspace/make-fun/knapsack-v8-report-2026-12-09.md`.
+
+**v7 (submitted 2026-12-09 20:12 WIB, live #19/prize #18, 17,7 ms):** split of v6's
 `solver.py` into two lazy modules. `main.py` stays a tiny stub (4.160 byte,
 compile ~0,76 ms) that only parses, answers all-fit and tiny (n ≤ 16) cases
 inline, and imports `core.py` — Lagrangian core, capacity SWAR, weight-class
